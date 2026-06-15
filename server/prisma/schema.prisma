@@ -7,13 +7,252 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// 示例：用户模型
+// ==================== 用户与权限 ====================
+
 model User {
   id        Int      @id @default(autoincrement())
-  username  String   @unique @db.VarChar(50)
+  email     String   @unique @db.VarChar(100)
   password  String   @db.VarChar(255)
+  name      String   @db.VarChar(50)
+  phone     String?  @db.VarChar(20)
+  role      Role     @default(SALESMAN)
+  teamId    Int?
+  isActive  Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  // 关系
+  customersOwned    Customer[]         @relation("OwnedCustomers")
+  opportunitiesOwned Opportunity[]     @relation("OwnedOpportunities")
+  followRecords     FollowRecord[]     @relation("CreatedBy")
+  approvalsApplied  Approval[]         @relation("Applicant")
+  approvalsApproved Approval[]         @relation("Approver")
+
+  @@index([email])
+  @@index([role])
   @@map("users")
+}
+
+enum Role {
+  SALESMAN       // 销售员
+  SALES_MANAGER  // 销售主管
+  SALES_DIRECTOR // 销售总监
+}
+
+// ==================== 客户管理 ====================
+
+model Customer {
+  id            Int            @id @default(autoincrement())
+  name          String         @db.VarChar(200) // 客户名称（公司名）
+  type          CustomerType   @default(POTENTIAL)
+  source        CustomerSource?
+  industry      String?        @db.VarChar(100)
+  companySize   String?        @db.VarChar(50)
+  address       String?        @db.VarChar(500)
+  notes         String?        @db.Text
+  ownerId       Int?           // 负责人ID（null表示在公海池）
+  status        CustomerStatus @default(ACTIVE)
+  lastFollowAt  DateTime?      @map("last_follow_at") // 最后跟进时间
+  nextFollowAt  DateTime?      @map("next_follow_at") // 下次跟进提醒时间
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+
+  // 关系
+  owner         User?              @relation("OwnedCustomers", fields: [ownerId], references: [id])
+  contacts      Contact[]
+  opportunities Opportunity[]
+  followRecords FollowRecord[]
+  approvals     Approval[]
+  poolEntry     CustomerPoolEntry?
+
+  @@index([ownerId])
+  @@index([status])
+  @@index([lastFollowAt])
+  @@map("customers")
+}
+
+enum CustomerType {
+  KEY       // 重点客户
+  POTENTIAL // 潜在客户
+  NORMAL    // 普通客户
+}
+
+enum CustomerSource {
+  PHONE_INQUIRY    // 电话咨询
+  EXHIBITION       // 展会获取
+  CUSTOMER_REFERRAL // 客户推荐
+  ONLINE_MARKETING // 网络推广
+  OTHER            // 其他
+}
+
+enum CustomerStatus {
+  ACTIVE    // 跟进中
+  PENDING   // 待跟进
+  PAUSED    // 已暂停
+  COMPLETED // 已成交
+  IN_POOL   // 公海池
+  DELETED   // 已删除（软删除）
+}
+
+// ==================== 联系人 ====================
+
+model Contact {
+  id         Int      @id @default(autoincrement())
+  customerId Int      @map("customer_id")
+  name       String   @db.VarChar(50)
+  position   String?  @db.VarChar(50)
+  department String?  @db.VarChar(50)
+  phone      String?  @db.VarChar(20)
+  email      String?  @db.VarChar(100)
+  isMain     Boolean  @default(false) @map("is_main") // 是否主联系人
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  // 关系
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@map("contacts")
+}
+
+// ==================== 商机管理 ====================
+
+model Opportunity {
+  id           Int              @id @default(autoincrement())
+  customerId   Int              @map("customer_id")
+  ownerId      Int              @map("owner_id")
+  name         String           @db.VarChar(200)
+  amount       Float?
+  stage        OpportunityStage @default(INITIAL_CONTACT)
+  winRate      Int              @default(10) @map("win_rate") // 赢率百分比
+  expectedDate DateTime?        @map("expected_date")
+  lostReason   String?         @map("lost_reason") @db.Text // 输单原因
+  notes        String?         @db.Text
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+
+  // 关系
+  customer      Customer        @relation(fields: [customerId], references: [id])
+  owner         User            @relation("OwnedOpportunities", fields: [ownerId], references: [id])
+  followRecords FollowRecord[]
+  stageHistory  StageHistory[]
+
+  @@index([customerId])
+  @@index([ownerId])
+  @@index([stage])
+  @@map("opportunities")
+}
+
+enum OpportunityStage {
+  INITIAL_CONTACT // 初步接触 (10%)
+  NEED_CONFIRM    // 需求确认 (30%)
+  PROPOSAL_QUOTE  // 方案报价 (50%)
+  NEGOTIATION     // 商务谈判 (70%)
+  WIN             // 赢单 (100%)
+  LOSS            // 输单 (0%)
+}
+
+model StageHistory {
+  id             Int              @id @default(autoincrement())
+  opportunityId  Int              @map("opportunity_id")
+  fromStage      OpportunityStage @map("from_stage")
+  toStage        OpportunityStage @map("to_stage")
+  reason         String?          @db.Text
+  createdAt      DateTime         @default(now()) @map("created_at")
+  createdBy      Int              @map("created_by")
+
+  // 关系
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+
+  @@index([opportunityId])
+  @@map("stage_history")
+}
+
+// ==================== 跟进记录 ====================
+
+model FollowRecord {
+  id            Int          @id @default(autoincrement())
+  customerId    Int?         @map("customer_id")
+  opportunityId Int?         @map("opportunity_id")
+  createdBy     Int          @map("created_by")
+  method        FollowMethod @default(PHONE)
+  content       String       @db.Text
+  nextFollowAt  DateTime?    @map("next_follow_at") // 下次跟进时间
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  // 关系
+  customer   Customer?    @relation(fields: [customerId], references: [id])
+  opportunity Opportunity? @relation(fields: [opportunityId], references: [id])
+  user       User         @relation("CreatedBy", fields: [createdBy], references: [id])
+
+  @@index([customerId])
+  @@index([opportunityId])
+  @@index([createdBy])
+  @@index([createdAt])
+  @@map("follow_records")
+}
+
+enum FollowMethod {
+  PHONE  // 电话
+  WECHAT // 微信
+  EMAIL  // 邮件
+  VISIT  // 上门拜访
+  OTHER  // 其他
+}
+
+// ==================== 公海池 ====================
+
+model CustomerPoolEntry {
+  id             Int      @id @default(autoincrement())
+  customerId     Int      @unique @map("customer_id")
+  previousOwnerId Int?    @map("previous_owner_id") // 原负责人
+  enteredAt      DateTime @default(now()) @map("entered_at") // 进入公海时间
+  enterReason    String?  @map("enter_reason") @db.VarChar(200) // 进入原因（自动/手动）
+  exitAt         DateTime? @map("exit_at") // 离开公海时间
+
+  // 关系
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([enteredAt])
+  @@map("customer_pool_entries")
+}
+
+// ==================== 审批流程 ====================
+
+model Approval {
+  id               Int            @id @default(autoincrement())
+  customerId       Int            @map("customer_id")
+  type             ApprovalType
+  applicantId      Int            @map("applicant_id")
+  approverId       Int?           @map("approver_id")
+  status           ApprovalStatus @default(PENDING)
+  reason           String?        @db.Text // 申请原因
+  rejectReason     String?        @map("reject_reason") @db.Text // 拒绝原因
+  approvalComment  String?        @map("approval_comment") @db.Text // 审批意见
+  transferToId     Int?           @map("transfer_to_id") // 转移目标用户（仅TRANSFER类型）
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+  approvedAt       DateTime?      @map("approved_at")
+
+  // 关系
+  customer  Customer @relation(fields: [customerId], references: [id])
+  applicant User     @relation("Applicant", fields: [applicantId], references: [id])
+  approver  User?    @relation("Approver", fields: [approverId], references: [id])
+
+  @@index([status])
+  @@index([applicantId])
+  @@index([approverId])
+  @@map("approvals")
+}
+
+enum ApprovalType {
+  CLAIM    // 认领申请（公海池→销售员）
+  RELEASE  // 释放申请（销售员→公海池）
+  TRANSFER // 转移申请（销售员A→销售员B）
+}
+
+enum ApprovalStatus {
+  PENDING  // 待审批
+  APPROVED // 已通过
+  REJECTED // 已拒绝
 }
